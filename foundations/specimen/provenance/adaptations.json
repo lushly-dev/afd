@@ -6125,11 +6125,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "1a99a7bced08bfa4e3fbe73ddd122408cc0d1b56328ee5269fbecca5f5785daa",
+      "current_import_sha256": "f5ff3841ff29281ca982033e51deeb889aad2b458d2dcb5cac92af8a0c83ea4b",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); describe every request field and answer --help in the CLI (#5779)"
+      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); describe every request field and answer --help in the CLI (#5779); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/src/decision-types.ts",
@@ -6137,11 +6137,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "ae80f196e80fc955a0604f4469e639229b8c2316b514d158b71735a33a53483c",
+      "current_import_sha256": "05d3932045dc69aa8ee53c74b9f23126ef584b3e9c7cc0684ec532b55cc2f2ba",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214)"
+      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/src/decision-validate.ts",
@@ -6185,11 +6185,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f57d756e3bc673fb287fc73eaafd21cf643b33d48a460c5ddaa361485b449df6",
+      "current_import_sha256": "0d5bdb3faabcd92f293e16a7680425e700ca80d081e9c8640149c7337da6d518",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214)"
+      "import_reason": "Design Decisions Phase 3: decision records, evidence storage, decision-record/get/list/check (#2211); Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/fixtures/pack-library/patterns/field/pattern.json",
@@ -6605,11 +6605,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "7811cd5e480437e9ec8ed29dcbffb0af48b5f1f06ad3bd44c6e4bbfaefa2b75f",
+      "current_import_sha256": "1a833eac98f7b6ad865fc18b58da218ba33927ea6d6bd22da3c15c5c62a4b73b",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562)"
+      "import_reason": "Design Decisions Phase 4: specimen-review, review.html viewer, and shared fingerprint-scoped review item resolution (#2212); Agent-First Design Phase C2: decision cards, card-mode decision-record, design-card-list, design-release, decision-list filters, and afd-server HumanRelay migration (#2562); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/defaults/pack/data/afd-defaults/library.json",
@@ -7330,11 +7330,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f2983e5678b15377f5742219547186c49538e3debd1e11252ba350480814c1bf",
+      "current_import_sha256": "394339afcedcc075a9e3a82c36cb5be00d94600e9d156a84c08309ad64fe8df7",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add panel-review and panel-calibrate (Phase C3); Retry temporary directory cleanup in Specimen tests on Windows (#6413)"
+      "import_reason": "Add panel-review and panel-calibrate (Phase C3); Retry temporary directory cleanup in Specimen tests on Windows (#6413); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/src/panel-review-schema.ts",
@@ -7378,11 +7378,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "a20754705da3a6c7cbbeb2c8c151e834107d5f44f40053966827db3e6b7d53d9",
+      "current_import_sha256": "40fcf03623a2d7a1765d5c86edd3ee5a6e8e14764e686985547d04194d85d9dd",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add panel-review and panel-calibrate (Phase C3)"
+      "import_reason": "Add panel-review and panel-calibrate (Phase C3); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "integrations/specimen-afd/src/panel-review-commands.ts",
@@ -8962,11 +8962,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "105f5bda0eebaac2f4a21348a395a3eefae8844814a3a50562a84de45ddd9664",
+      "current_import_sha256": "2bc737d73a125f420d5eaf1a7e04f3d783c2d3d40a9ddf4eabb87d4a4d68c43a",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413); Record in the status page that the server ties a card approval to the text the person was shown.; Treat an undefined or blank docs description or a11yException as absent in the story contract (#4762); Share the Linux x64 host across Specimen CI suites and retain both browser test runs (#6018); Reduce memory retained by fresh pack builds (#6543); Reduce memory retained by pack builds (#6543); Support coarse and fine primary pointers in capture contexts (#1967).; Limit example remounts to the requested component (#6436); Record absent event expectations and preserve event checkpoint evidence (#6732); Order keep-waiver and removal cards by decision or creation timestamp (#6752)"
+      "import_reason": "Keep a pack pass from the contract and reuse it as pack-check's first pass (#3114); start Specimen's live STATUS.md (#4268); Expose keepPackPass and reusePass in Specimen command schemas and docs (#4645); component-state@1 keeps undefined apart from the text [undefined] with a tagged form (#4359); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling (axe.min.js and same-major aria-query dedup); Fix static build side-effect-only source imports (#4824), disable modulepreload polyfill, and optimize native host suite bundling with per-importer axe.min.js and jest-dom-scoped aria-query dedup; Implement Design Decisions Phase 6 (decision-discard and decision-restore, #2214); Track standalone Screens from Jobs Phase 5b verification (#2040); Use even outlines on rounded notices and review cards and record the session.; Record the notice outline change in #5509.; Track bench .vite optimizer commit, rename and temp cleanup lifecycle across server close (#5469); specimen brief: components from a pack with no server (#5568); Record the page-check trial (#5569); the page-check follow-up in Specimen's status (#5569); Add specimen-page-check, which opens one draft page and reports what is wrong with it (#5569); Record native host diagnostics and spaced story verification (#5630); Wait two animation frames in evidence helpers when no state recorder is installed (#5637); The settled accessibility check waits for short transitions and animations to end, inside shadow roots too; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; The settled accessibility check waits for short transitions and animations to end, inside shadow roots too, and again before the capture; one shared frame wait keeps the shell within its budget; describe every request field and answer --help in the CLI (#5779); list the page check among the MCP server's tools; Share the lazy expectations import to keep the bench shell within 71,500 bytes with Vite 8.3.7 (#5658).; Quote the ARIA snapshot key of an element with a name and no children, as Playwright does (#5705); refuse an empty argument in the CLI (#5713); Replace the status file's stale Open work table with the command that lists the open issues (#5788); Move the list filter into a module the site can bundle for the browser, and record the site bundle's state; Move the list filter into a module the site can bundle for the browser, typecheck what the site bundles without Node, and record the site bundle's state; Record the site bundle fix's pull request in the status page; record that #6052 rebuilt the site bundle and captures; Mark #5713 entry merged in PR #5888 (#5915); Retry temporary directory cleanup in Specimen tests on Windows (#6413); Record in the status page that the server ties a card approval to the text the person was shown.; Treat an undefined or blank docs description or a11yException as absent in the story contract (#4762); Share the Linux x64 host across Specimen CI suites and retain both browser test runs (#6018); Reduce memory retained by fresh pack builds (#6543); Reduce memory retained by pack builds (#6543); Support coarse and fine primary pointers in capture contexts (#1967).; Limit example remounts to the requested component (#6436); Record absent event expectations and preserve event checkpoint evidence (#6732); Order keep-waiver and removal cards by decision or creation timestamp (#6752); Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     },
     {
       "path": "foundations/specimen/src/validate-fields.ts",
@@ -9351,6 +9351,18 @@
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
       "import_reason": "Record absent event expectations and preserve event checkpoint evidence (#6732)"
+    },
+    {
+      "path": "foundations/specimen/src/panel-runs-store.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "staged_path": null,
+      "staged_sha256": null,
+      "current_import_sha256": "62ecc6f51cde8c2d2f057ca841c677e6f3521961a12cba206c2f1db370c40172",
+      "stage_classification": "post-import-addition",
+      "stage_reason": "New local work with no selected upstream or staging predecessor",
+      "import_classification": "added-after-import",
+      "import_reason": "Withdraw provisional panel answer decisions on panel-review withdraw (#6754)"
     }
   ]
 }

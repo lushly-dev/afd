@@ -11,8 +11,8 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { type Dirent, existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { DesignCardRecord, EscalationTrigger } from './card-types.js';
@@ -20,14 +20,18 @@ import { cardFilePath, generateCardId, readAllCards, writeCardRecord } from './c
 import type { LoadedConfig } from './config.js';
 import {
 	compareCodeUnits,
+	DECISION_ID_PATTERN,
+	decisionFilePath,
 	readAllDecisions,
+	readDecisionRecord,
 	supersededIdsFromRecords,
 	typedError,
+	writeDecisionFile,
 } from './decisions-store.js';
 import type { UnmeasuredEntry } from './design-types.js';
+import type { SpecimenHostError } from './host.js';
 import {
 	DEFAULT_PANEL_SIZE,
-	PANEL_RUNS_DIR,
 	type PanelReviewEscalatedItem,
 	type PanelReviewProvisionalItem,
 	type PanelReviewRequest,
@@ -45,6 +49,14 @@ import {
 } from './panel-review-types.js';
 import { parsePanelReviewRequest } from './panel-review-validate.js';
 import {
+	isProvisionalPanelAnswer,
+	panelRunFilePath,
+	panelRunsDir,
+	readAllPanelRuns,
+	readPanelRun,
+	writePanelRun,
+} from './panel-runs-store.js';
+import {
 	type Modality,
 	type PanelWalkResult,
 	type PersonaDefinition,
@@ -60,6 +72,9 @@ import {
 	withFileLock,
 	writeFileAtomic,
 } from './sets.js';
+import type { AnswerDecisionRecord, DecisionRecord } from './types.js';
+
+export { panelRunFilePath, panelRunsDir, readAllPanelRuns };
 
 const execFileAsync = promisify(execFile);
 const SAFE_CHANGE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -97,63 +112,6 @@ export function generateRunId(): string {
 		body += CROCKFORD_BASE32[(bytes[i] ?? 0) & 31];
 	}
 	return `run-${body}`;
-}
-
-export function panelRunsDir(root: string): string {
-	return join(specimenDataDir(root), PANEL_RUNS_DIR);
-}
-
-export function panelRunFilePath(root: string, runId: string): string {
-	return join(panelRunsDir(root), `${runId}.json`);
-}
-
-export async function readAllPanelRuns(root: string): Promise<PanelReviewRunRecord[]> {
-	const dir = panelRunsDir(root);
-	if (!existsSync(dir)) return [];
-	await assertRealContained(root, dir, `Panel runs directory escapes workspace root: ${dir}`);
-	const entries = await readdir(dir, { withFileTypes: true }).catch(() => [] as Dirent[]);
-	const files = entries
-		.filter((e) => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith('.json'))
-		.map((e) => e.name)
-		.sort(compareCodeUnits);
-	const runs: PanelReviewRunRecord[] = [];
-	for (const name of files) {
-		const runId = name.slice(0, -5);
-		if (!RUN_ID_PATTERN.test(runId)) continue;
-		const filePath = join(dir, name);
-		try {
-			await assertRealFileContained(root, filePath, `Panel run escapes workspace root: ${name}`);
-			const parsed = JSON.parse(await readFile(filePath, 'utf8')) as PanelReviewRunRecord;
-			if (parsed?.version === 1 && parsed.run === runId) {
-				runs.push(parsed);
-			}
-		} catch {
-			// Skip unreadable or non-conforming scratch run records.
-		}
-	}
-	return runs;
-}
-
-async function readPanelRun(
-	root: string,
-	runId: string
-): Promise<PanelReviewRunRecord | undefined> {
-	if (!RUN_ID_PATTERN.test(runId)) return undefined;
-	const filePath = panelRunFilePath(root, runId);
-	if (!existsSync(filePath)) return undefined;
-	await assertRealFileContained(root, filePath, `Panel run file escapes workspace root: ${runId}`);
-	const parsed = JSON.parse(await readFile(filePath, 'utf8')) as PanelReviewRunRecord;
-	if (parsed?.version !== 1 || parsed.run !== runId) return undefined;
-	return parsed;
-}
-
-async function writePanelRun(root: string, record: PanelReviewRunRecord): Promise<void> {
-	const dir = panelRunsDir(root);
-	await assertRealContained(root, dir, `Panel runs directory escapes workspace root: ${dir}`);
-	await mkdir(dir, { recursive: true });
-	const filePath = panelRunFilePath(root, record.run);
-	await assertRealContained(root, filePath, `Panel run file escapes workspace root: ${record.run}`);
-	await writeFileAtomic(filePath, `${JSON.stringify(record, null, '\t')}\n`);
 }
 
 interface ChangeMetadata {
@@ -397,7 +355,7 @@ async function runWithdrawMode(
 	}
 
 	const allCards = await readAllCards(config.root);
-	const cardsToWithdraw: Array<{ card: DesignCardRecord; origContent: string | null }> = [];
+	const cardsToWithdraw: Array<{ card: DesignCardRecord; origContent: string }> = [];
 	const preservedDecidedCards: string[] = [];
 
 	for (const card of allCards) {
@@ -408,44 +366,122 @@ async function runWithdrawMode(
 			continue;
 		}
 		if (card.status === 'open' || card.status === 'provisional') {
-			const origContent = await readFile(cardFilePath(config.root, card.card), 'utf8').catch(
-				() => null
-			);
+			const origContent = await readFile(cardFilePath(config.root, card.card), 'utf8');
 			cardsToWithdraw.push({ card, origContent });
 		}
 	}
 
+	const allRuns = await readAllPanelRuns(config.root);
+	const otherActiveDecisionIds = new Set<string>();
+	for (const other of allRuns) {
+		if (other.run === record.run || other.status === 'withdrawn') continue;
+		if (!Array.isArray(other.provisionalItems)) continue;
+		for (const item of other.provisionalItems) {
+			if (
+				item &&
+				typeof item === 'object' &&
+				item.withdrawn !== true &&
+				typeof item.decisionId === 'string' &&
+				DECISION_ID_PATTERN.test(item.decisionId)
+			) {
+				otherActiveDecisionIds.add(item.decisionId);
+			}
+		}
+	}
+
 	let withdrawnProvisional = 0;
+	const provisionalDecisionIds = new Set<string>();
 	const updatedProvisional = record.provisionalItems.map((item) => {
 		if (!item.withdrawn) {
 			withdrawnProvisional += 1;
 		}
+		if (
+			typeof item.decisionId === 'string' &&
+			DECISION_ID_PATTERN.test(item.decisionId) &&
+			!otherActiveDecisionIds.has(item.decisionId)
+		) {
+			provisionalDecisionIds.add(item.decisionId);
+		}
 		return { ...item, withdrawn: true };
 	});
 
+	const withdrawnAt = now.toISOString();
 	const withdrawnCards: string[] = [];
-	const updatedCardBackups: Array<{ absPath: string; origContent: string | null }> = [];
-	try {
-		for (const entry of cardsToWithdraw) {
-			const absPath = cardFilePath(config.root, entry.card.card);
-			updatedCardBackups.push({ absPath, origContent: entry.origContent });
-			await writeCardRecord(config.root, { ...entry.card, status: 'withdrawn' });
-			withdrawnCards.push(entry.card.card);
-		}
-		await writePanelRun(config.root, {
-			...record,
-			status: 'withdrawn',
-			withdrawnAt: now.toISOString(),
-			withdrawnReason: request.reason,
-			provisionalItems: updatedProvisional,
-		});
-	} catch (error) {
-		for (const backup of updatedCardBackups) {
-			if (backup.origContent !== null) {
-				await writeFileAtomic(backup.absPath, backup.origContent).catch(() => {});
+
+	const applyWithdrawal = async (): Promise<void> => {
+		const decisionsToWithdraw: Array<{
+			record: AnswerDecisionRecord;
+			absPath: string;
+			origContent: string;
+		}> = [];
+		for (const decisionId of provisionalDecisionIds) {
+			let existing: DecisionRecord;
+			try {
+				existing = await readDecisionRecord(config.root, decisionId);
+			} catch (error) {
+				if ((error as SpecimenHostError).code === 'DECISION_NOT_FOUND') continue;
+				throw error;
 			}
+			// Never touch person-made answers, choices, cards, or already-withdrawn answers.
+			if (!isProvisionalPanelAnswer(existing) || existing.withdrawn === true) continue;
+			const absPath = decisionFilePath(config.root, existing.id);
+			const origContent = await readFile(absPath, 'utf8');
+			decisionsToWithdraw.push({ record: existing, absPath, origContent });
 		}
-		throw error;
+
+		const updatedBackups: Array<{ absPath: string; origContent: string }> = [];
+		try {
+			for (const entry of cardsToWithdraw) {
+				const absPath = cardFilePath(config.root, entry.card.card);
+				updatedBackups.push({ absPath, origContent: entry.origContent });
+				await writeCardRecord(config.root, { ...entry.card, status: 'withdrawn' });
+				withdrawnCards.push(entry.card.card);
+			}
+			for (const entry of decisionsToWithdraw) {
+				updatedBackups.push({ absPath: entry.absPath, origContent: entry.origContent });
+				await writeDecisionFile(config.root, {
+					...entry.record,
+					withdrawn: true,
+					withdrawnAt,
+					withdrawnReason: request.reason,
+				});
+			}
+			await writePanelRun(config.root, {
+				...record,
+				status: 'withdrawn',
+				withdrawnAt,
+				withdrawnReason: request.reason,
+				provisionalItems: updatedProvisional,
+			});
+		} catch (error) {
+			const rollbackErrors: unknown[] = [];
+			for (const backup of updatedBackups) {
+				try {
+					await writeFileAtomic(backup.absPath, backup.origContent);
+				} catch (restoreError) {
+					rollbackErrors.push(restoreError);
+				}
+			}
+			if (rollbackErrors.length > 0) {
+				throw new AggregateError(
+					[error, ...rollbackErrors],
+					`Panel review withdrawal failed and could not restore ${rollbackErrors.length} file(s).`
+				);
+			}
+			throw error;
+		}
+	};
+
+	if (provisionalDecisionIds.size > 0) {
+		const decisionsLockPath = join(specimenDataDir(config.root), '.decisions.lock');
+		await assertRealContained(
+			config.root,
+			decisionsLockPath,
+			`Decision lock escapes root: ${decisionsLockPath}`
+		);
+		await withFileLock(decisionsLockPath, applyWithdrawal);
+	} else {
+		await applyWithdrawal();
 	}
 
 	return {
@@ -1111,6 +1147,7 @@ async function runReviewMode(
 	// Transactional publication: record Mode 3 decision (if applicable), write escalated cards + run record;
 	// roll back cards on failure, while still persisting a withdrawn cost-ledger record if publication fails.
 	const writtenCardPaths: string[] = [];
+	let recordedProvisionalDecisionId: string | undefined;
 	try {
 		if (shouldRecordProvisional && options?.recordProvisional && derivedAuthor) {
 			const primary = storedProvisional[0] as StoredProvisionalAgreement;
@@ -1128,6 +1165,7 @@ async function runReviewMode(
 				changeAuthor: derivedAuthor,
 			});
 			if (rec?.decision) {
+				recordedProvisionalDecisionId = rec.decision;
 				for (const item of storedProvisional) {
 					item.decisionId = rec.decision;
 				}
@@ -1141,6 +1179,24 @@ async function runReviewMode(
 	} catch (error) {
 		for (const p of writtenCardPaths) {
 			await unlink(p).catch(() => {});
+		}
+		if (recordedProvisionalDecisionId && DECISION_ID_PATTERN.test(recordedProvisionalDecisionId)) {
+			const decisionIdToRollback = recordedProvisionalDecisionId;
+			const decisionsLockPath = join(specimenDataDir(config.root), '.decisions.lock');
+			await assertRealContained(
+				config.root,
+				decisionsLockPath,
+				`Decision lock escapes root: ${decisionsLockPath}`
+			)
+				.then(() =>
+					withFileLock(decisionsLockPath, async () => {
+						const existing = await readDecisionRecord(config.root, decisionIdToRollback);
+						if (isProvisionalPanelAnswer(existing)) {
+							await unlink(decisionFilePath(config.root, existing.id));
+						}
+					})
+				)
+				.catch(() => {});
 		}
 		// Preserve incurred walk cost in budget history even on publication or Mode 3 recording failure.
 		await writePanelRun(config.root, {
