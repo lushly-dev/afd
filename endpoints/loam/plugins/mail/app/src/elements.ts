@@ -269,6 +269,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
 	#shown: string | null = null;
+	/** Incremented on each view show so stale async failures from an earlier visit are dropped. */
+	#visit = 0;
 	/** The route on screen as the shell names it (`drafts` for a new message), kept while disconnected (#4338). */
 	#displayed: string | null = null;
 	/** Set when a pause closed the view on screen, until a route opens again: it must be read again. */
@@ -613,6 +615,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		const path = pathOf(route);
 		if (path === this.#shown || !this.#reply) return;
 		this.#shown = path;
+		this.#visit++;
 		this.#displayed = path;
 		this.#stale = false;
 		this.view = route;
@@ -1000,7 +1003,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	): void {
 		const kept = pruneChosen(this.chosen, shown, { loading, failed, failedAccounts });
 		if (kept === this.chosen) return;
-		this.#changes?.forget();
+		this.#changes?.prune();
 		this.chosen = [...kept];
 		this.moveTargets = this.#targets();
 	}
@@ -1059,13 +1062,15 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		if (!changes || changes.busy || this.#waiting?.acting) return;
 		if (this.view.view !== 'thread' && this.chosen.length === 0 && changes.selected.length === 0)
 			return;
+		const shown = this.#shown;
+		const selection = changes.selection;
 		const account = accountOf(this.#accounts());
 		const acted = await changes.perform(
 			kind === 'move' ? { kind, mailbox, ...(account !== null ? { account } : {}) } : { kind },
 			this.#picks()
 		);
 		if (!acted) return;
-		this.#clearChoice();
+		if (this.#shown === shown && changes.selection === selection) this.#clearChoice();
 		await this.#refresh(true);
 	}
 
@@ -1415,12 +1420,15 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		// Opened only from where it was started: a set opened meanwhile keeps what is typed in it (re-check 3, finding 23);
 		// and only as the guard's check allows as it opens: no open asked for since, Mail connected, none held (finding 30).
 		const shown = this.#shown;
+		const visit = this.#visit;
 		const stamp = this.guard.stamp;
-		const made = await view.create(from, () => this.#shown === shown);
+		const here = () => this.#shown === shown && this.#visit === visit;
+		const made = await view.create(from, here);
 		// A press while the first create runs is answered by that one, which navigates once (F7k review, finding 6).
 		if (made === null) return;
-		if ('failure' in made) this.#say(made.failure);
-		else if (!made.elsewhere && this.guard.may(stamp)) this.go(`replyset/${made.replyset}`);
+		if ('failure' in made) {
+			if (here()) this.#say(made.failure);
+		} else if (!made.elsewhere && this.guard.may(stamp)) this.go(`replyset/${made.replyset}`);
 	}
 
 	#syncReplysets(): void {
