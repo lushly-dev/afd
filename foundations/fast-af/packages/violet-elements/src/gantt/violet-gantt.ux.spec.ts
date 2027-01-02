@@ -702,4 +702,135 @@ describe("violet-gantt UX regression contract", () => {
     expect(Math.abs(name.getBoundingClientRect().left - viewportLeft)).toBeLessThanOrEqual(1);
     expect(Math.abs(rowHeader.getBoundingClientRect().left - viewportLeft)).toBeLessThanOrEqual(1);
   });
+
+  it.each([320, 360])(
+    "reveals the whole requested day inside a %ipx narrow chart on scrollToDate (#6728)",
+    async (width) => {
+      const target = "2028-02-15";
+      const element = await mount({
+        viewport: {
+          start: "2028-01-01",
+          endExclusive: "2028-04-01",
+          scale: "day",
+        },
+      });
+      element.style.width = `${width}px`;
+      await settle();
+
+      expect(element.scrollToDate(target)).toBe(true);
+      await settle();
+
+      const index = element.renderedDays.findIndex((day) => day.date === target);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const dayElement = element.shadowRoot!.querySelectorAll<HTMLElement>('[part~="day"]')[index];
+      expect(dayElement).toBeTruthy();
+
+      const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+      const nameHeader = element.shadowRoot!.querySelector<HTMLElement>('[part~="name-header"]')!;
+      const dayRect = dayElement!.getBoundingClientRect();
+      const viewportRect = viewport.getBoundingClientRect();
+      const visibleRight = viewportRect.left + viewport.clientWidth;
+
+      expect(dayRect.left).toBeGreaterThanOrEqual(nameHeader.getBoundingClientRect().right - 1);
+      expect(dayRect.right).toBeLessThanOrEqual(visibleRight + 1);
+    },
+  );
+
+  it.each(["scrollToDate", "focusItem", "panBy", "fitItems"] as const)(
+    "clears an unapplied out-of-range scrollToDate once %s succeeds (#6728)",
+    async (action) => {
+      const item: VioletGanttItem = {
+        ...items[0]!,
+        id: "in-range-item",
+        rowId: "one",
+        time:
+          action === "fitItems"
+            ? { kind: "day-range", start: "2028-01-10", endExclusive: "2028-05-10" }
+            : { kind: "day-point", at: "2028-02-15" },
+        presentation: action === "fitItems" ? "work" : "milestone",
+      };
+      const element = await mount({
+        rows: [{ id: "one", label: "First record", itemIds: [item.id] }],
+        items: [item],
+        viewport: {
+          start: "2028-01-01",
+          endExclusive: "2028-04-01",
+          scale: "day",
+        },
+      });
+      const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+
+      // First request is outside the range and the app ignores it.
+      const ignoredDate =
+        action === "panBy" ? "2028-04-05" : action === "fitItems" ? "2028-05-01" : "2029-06-01";
+      expect(element.scrollToDate(ignoredDate)).toBe(true);
+      await settle();
+
+      let requestedViewport: VioletGantt["viewport"] | undefined;
+      element.addEventListener("viewport-change", (event) => {
+        requestedViewport = (event as CustomEvent<{ viewport: VioletGantt["viewport"] }>).detail
+          .viewport;
+      });
+
+      // Second request succeeds and must supersede the earlier ignored reveal.
+      if (action === "scrollToDate") {
+        expect(element.scrollToDate("2028-02-15")).toBe(true);
+      } else if (action === "focusItem") {
+        expect(element.focusItem(item.id)).toBe(true);
+      } else if (action === "panBy") {
+        expect(element.panBy(7)).toBe(true);
+      } else {
+        expect(element.fitItems()).toBe(true);
+      }
+      await settle();
+      const expectedScrollLeft = viewport.scrollLeft;
+      if (action === "scrollToDate" || action === "focusItem") {
+        expect(expectedScrollLeft).toBeGreaterThan(0);
+      }
+
+      // Later, the app updates the range so it includes the earlier ignored date.
+      element.viewport = requestedViewport ?? {
+        start: "2028-01-01",
+        endExclusive: "2030-01-01",
+        scale: "day",
+      };
+      await settle();
+
+      expect(viewport.scrollLeft).toBe(expectedScrollLeft);
+      expect(element.renderedDays.some((day) => day.date === ignoredDate)).toBe(false);
+    },
+  );
+
+  it("still reveals a pending out-of-range scrollToDate when the app applies the range later (#6728)", async () => {
+    const target = "2029-06-01";
+    const element = await mount({
+      viewport: {
+        start: "2028-01-01",
+        endExclusive: "2028-04-01",
+        scale: "day",
+      },
+    });
+    let requested: VioletGantt["viewport"] | undefined;
+    element.addEventListener("viewport-change", (event) => {
+      requested = (event as CustomEvent<{ viewport: VioletGantt["viewport"] }>).detail.viewport;
+    });
+
+    expect(element.scrollToDate(target)).toBe(true);
+    expect(requested).toBeTruthy();
+    await settle();
+
+    element.viewport = requested!;
+    await settle();
+
+    const index = element.renderedDays.findIndex((day) => day.date === target);
+    expect(index).toBeGreaterThanOrEqual(0);
+    const dayElement = element.shadowRoot!.querySelectorAll<HTMLElement>('[part~="day"]')[index]!;
+    const viewport = element.shadowRoot!.querySelector<HTMLElement>('[part~="viewport"]')!;
+    const nameHeader = element.shadowRoot!.querySelector<HTMLElement>('[part~="name-header"]')!;
+    const dayRect = dayElement.getBoundingClientRect();
+    const visibleRight = viewport.getBoundingClientRect().left + viewport.clientWidth;
+
+    expect(dayRect.left).toBeGreaterThanOrEqual(nameHeader.getBoundingClientRect().right - 1);
+    expect(dayRect.right).toBeLessThanOrEqual(visibleRight + 1);
+  });
 });

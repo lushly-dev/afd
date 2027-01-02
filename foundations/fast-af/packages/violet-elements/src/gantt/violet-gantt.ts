@@ -103,6 +103,17 @@ const GANTT_STYLE_FORMATTERS: GanttStyleFormatters = {
 
 let ganttInstanceId = 0;
 
+function centeredDayScrollLeft(
+  day: number,
+  range: GanttViewportDays,
+  dayWidth: number,
+  viewportWidth: number,
+  nameColumnWidth: number,
+): number {
+  const available = Math.max(dayWidth, viewportWidth - nameColumnWidth);
+  return (day - range.start) * dayWidth - available / 2 + dayWidth / 2;
+}
+
 /**
  * Read-only, virtualized calendar-day Gantt foundation.
  *
@@ -431,6 +442,7 @@ export class VioletGantt extends FASTElement {
       (item.time && !ganttTimeIntersects(item.time, range.start, range.endExclusive))
     )
       return false;
+    this.#pendingRevealDay = null;
     this.activeItemId = itemId;
     this.#focusRow(rowIndex, true);
     this.#revealItem(item);
@@ -450,8 +462,18 @@ export class VioletGantt extends FASTElement {
       this.#applyPendingDateReveal();
       return true;
     }
-    if (this.#scrollChartTo((day - range.start) * this.dayWidth - this.#nameColumnWidth))
-      this.#scheduleRenderWindow();
+    this.#pendingRevealDay = null;
+    const viewport = this.#scrollElement;
+    if (viewport) {
+      this.#nameColumnWidthCache = null;
+      const viewportWidth = viewport.clientWidth || this.viewportWidth;
+      if (
+        this.#scrollChartTo(
+          centeredDayScrollLeft(day, range, this.dayWidth, viewportWidth, this.#nameColumnWidth),
+        )
+      )
+        this.#scheduleRenderWindow();
+    }
     return true;
   }
 
@@ -462,6 +484,7 @@ export class VioletGantt extends FASTElement {
     const start = ganttDayToDate(range.start + days);
     const endExclusive = ganttDayToDate(range.endExclusive + days);
     if (!isSupportedGanttViewport(start, endExclusive)) return false;
+    this.#pendingRevealDay = null;
     this.#emitViewport({ start, endExclusive, scale: this.viewport.scale }, "pan");
     return true;
   }
@@ -484,6 +507,7 @@ export class VioletGantt extends FASTElement {
   public fitItems(): boolean {
     const fit = computeFitItemsRange(this.#itemsByRowId);
     if (!fit) return false;
+    this.#pendingRevealDay = null;
     this.#emitViewport({ ...fit, scale: this.viewport.scale }, "fit");
     return true;
   }
@@ -580,9 +604,11 @@ export class VioletGantt extends FASTElement {
     }
     const viewport = this.#scrollElement;
     if (!viewport) return false;
-    const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
-    const left = (day - range.start) * this.dayWidth;
-    this.#scrollChartTo(left - available / 2 + this.dayWidth / 2);
+    this.#nameColumnWidthCache = null;
+    const viewportWidth = viewport.clientWidth || this.viewportWidth;
+    this.#scrollChartTo(
+      centeredDayScrollLeft(day, range, this.dayWidth, viewportWidth, this.#nameColumnWidth),
+    );
     this.#pendingRevealDay = null;
     this.#renderWindow();
     return true;
@@ -642,7 +668,8 @@ export class VioletGantt extends FASTElement {
     if (!viewport) return false;
     const target = Math.max(0, left);
     viewport.scrollLeft = target;
-    const available = Math.max(this.dayWidth, this.viewportWidth - this.#nameColumnWidth);
+    const viewportWidth = viewport.clientWidth || this.viewportWidth;
+    const available = Math.max(this.dayWidth, viewportWidth - this.#nameColumnWidth);
     const end = Math.max(0, this.chartWidth - available);
     if (Math.abs(viewport.scrollLeft - target) < 1 && target <= end) {
       this.#pendingScrollLeft = null;
