@@ -45,7 +45,8 @@ def approved_root(root: Path) -> bool:
         )
         manifest = json.loads((root / "package.json").read_text(encoding="utf-8"))
         return (
-            inventory.get("schemaVersion") == 1
+            isinstance(inventory, dict)
+            and inventory.get("schemaVersion") == 1
             and isinstance(inventory.get("units"), list)
             and (
                 manifest.get("scripts", {}).get("version-packages")

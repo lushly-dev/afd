@@ -503,3 +503,37 @@ async def test_alfred_check_plan_with_top_level_target_over_mcp(native):
     )
     assert refused["success"] is False
     assert refused["error"]["code"] == "INVALID_TARGET_OR_INPUT"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [],
+        {},
+        {"units": {}},
+        {"units": [None]},
+        {"units": [{}]},
+        {"units": [{"id": "pkg", "distributions": [{}]}]},
+    ],
+)
+def test_damaged_inventory_cli(tmp_path, document):
+    (tmp_path / "pkg").mkdir()
+    inventory = tmp_path / "scripts/release/inventory.json"
+    inventory.parent.mkdir(parents=True)
+    inventory.write_text(json.dumps(document))
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--target", "pkg", "catalog"])
+    assert result.exit_code == 2
+    assert "inventory.json" in result.output
+
+
+async def test_damaged_inventory_during_controller_discovery(native):
+    (native / "scripts/release").mkdir(parents=True)
+    (native / "scripts/release/fragments.mjs").touch()
+    (native / "scripts/release-control.mjs").touch()
+    (native / "package.json").write_text("{}")
+    (native / "scripts/release/inventory.json").write_text("[]")
+
+    result = await build_alfred_host(native).execute("info-targets")
+    assert not result.success
+    assert result.error.code == "INVALID_TARGET_OR_INPUT"
+    assert result.error.suggestion

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 MEASURES_SCHEMA_VERSION = "1.0"
@@ -232,5 +234,17 @@ def write_measures_file(path: str | Path, document: Mapping[str, Any]) -> Path:
     """Write a Health 1.0 measures document as UTF-8 JSON with a trailing newline."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    pending = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, delete=False
+        ) as temporary:
+            pending = Path(temporary.name)
+            json.dump(document, temporary, indent=2)
+            temporary.write("\n")
+        os.replace(pending, destination)
+    except BaseException:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+        raise
     return destination

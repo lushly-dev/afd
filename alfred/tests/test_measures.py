@@ -222,3 +222,19 @@ def test_cli_measures_external_output_and_workspace_write_guard(tmp_path):
         assert {row["key"]: row["value"] for row in parity_doc["measures"]}[
             "alfred_parity_gaps"
         ] == 4
+
+
+def test_failed_measures_replace_preserves_previous_document(tmp_path):
+    destination = tmp_path / "measures.json"
+    destination.write_bytes(b'{"old": true}\n')
+
+    def fail_replace(source, target):
+        assert Path(source).parent == destination.parent
+        assert Path(source) != destination
+        assert json.loads(Path(source).read_bytes()) == {"new": True}
+        raise OSError("replace failed")
+
+    with patch("os.replace", fail_replace), pytest.raises(OSError, match="replace failed"):
+        write_measures_file(destination, {"new": True})
+    assert destination.read_bytes() == b'{"old": true}\n'
+    assert list(tmp_path.iterdir()) == [destination]
