@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
 import "./violet-calendar.define";
+import "../date-picker/violet-date-picker.define";
+import "../date-range-picker/violet-date-range-picker.define";
+import type { VioletDatePicker } from "../date-picker/violet-date-picker";
+import type { VioletDateRangePicker } from "../date-range-picker/violet-date-range-picker";
 import type { VioletCalendar } from "./violet-calendar";
 
 function nextFrame(): Promise<void> {
@@ -45,11 +49,6 @@ function dayButtons(calendar: VioletCalendar): HTMLButtonElement[] {
   );
 }
 
-// NOTE: `monthDate`, `focusedDate` and `weekStartDay` are declared with `@observable` only. Under this vitest
-// project esbuild does not see `experimentalDecorators` (there is no tsconfig.json next to src/), so those
-// decorators are not applied and such fields are plain properties that do not trigger template updates. After a
-// mutation of those fields we therefore assert on the derived models (`monthLabel`, `weeks`, ...) instead of
-// re-rendered DOM, and drive initial-render scenarios through the `configure` callback before mounting.
 function cellModel(calendar: VioletCalendar, iso: string) {
   return calendar.weeks.flat().find((cell) => cell.iso === iso);
 }
@@ -804,6 +803,232 @@ describe("violet-calendar", () => {
 
       requireDayButton(calendar, "2026-03-24").click();
       expect(events).toEqual(["pick", "input", "change", "pick"]);
+    });
+  });
+
+  describe("roving tabindex, month buttons and live limits (#6735)", () => {
+    it("keeps a shown day in the Tab order for a range spanning two months and focuses it when the range picker opens", async () => {
+      const calendar = await renderCalendar((element) => {
+        element.selectionMode = "range";
+        element.value = "";
+        element.start = "2026-03-01";
+        element.end = "2026-04-20";
+      });
+
+      expect(heading(calendar)).toBe("March 2026");
+      const tabbable = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbable).toHaveLength(1);
+      expect(tabbable[0]?.dataset.date).toBe("2026-03-01");
+
+      document.body.innerHTML = "";
+      const picker = document.createElement("violet-date-range-picker") as VioletDateRangePicker;
+      picker.locale = "en-US";
+      picker.start = "2026-03-01";
+      picker.end = "2026-04-20";
+      document.body.append(picker);
+      await customElements.whenDefined("violet-date-range-picker");
+      await nextFrame();
+
+      picker.show();
+      await nextFrame();
+
+      const pickerCalendar = picker.shadowRoot?.querySelector<VioletCalendar>("violet-calendar");
+      const activeDay = pickerCalendar?.shadowRoot?.activeElement as HTMLButtonElement | null;
+      expect(activeDay?.matches("button[data-date]")).toBe(true);
+      expect(activeDay?.disabled).toBe(false);
+      expect(activeDay?.dataset.date).toBe("2026-03-01");
+    });
+
+    it("puts the Tab stop on an enabled day when today is ruled out by min and focuses it when the date picker opens", async () => {
+      const now = new Date();
+      const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0, 0);
+      const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+
+      document.body.innerHTML = "";
+      const calendar = document.createElement("violet-calendar") as VioletCalendar;
+      calendar.locale = "en-US";
+      calendar.min = tomorrowIso;
+      document.body.append(calendar);
+      await customElements.whenDefined("violet-calendar");
+      await nextFrame();
+
+      const tabbable = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbable).toHaveLength(1);
+      expect(tabbable[0]?.dataset.date).toBe(tomorrowIso);
+
+      document.body.innerHTML = "";
+      const picker = document.createElement("violet-date-picker") as VioletDatePicker;
+      picker.locale = "en-US";
+      picker.min = tomorrowIso;
+      document.body.append(picker);
+      await customElements.whenDefined("violet-date-picker");
+      await nextFrame();
+
+      picker.show();
+      await nextFrame();
+
+      const pickerCalendar = picker.shadowRoot?.querySelector<VioletCalendar>("violet-calendar");
+      const activeDay = pickerCalendar?.shadowRoot?.activeElement as HTMLButtonElement | null;
+      expect(activeDay?.matches("button[data-date]")).toBe(true);
+      expect(activeDay?.disabled).toBe(false);
+      expect(activeDay?.dataset.date).toBe(tomorrowIso);
+    });
+
+    it("picks an enabled day as the Tab stop after moving to a month whose 1st is disallowed", async () => {
+      const calendar = await renderCalendar((element) => {
+        element.value = "2026-03-15";
+        element.min = "2026-04-10";
+      });
+
+      calendar.showNextMonth();
+      await nextFrame();
+
+      expect(heading(calendar)).toBe("April 2026");
+      expect(calendar.focusedDate).toBe("2026-04-10");
+      const tabbable = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbable.map((button) => button.dataset.date)).toEqual(["2026-04-10"]);
+
+      calendar.min = "";
+      calendar.disabledDates = (iso) => iso === "2026-05-01";
+      calendar.showNextMonth();
+      await nextFrame();
+
+      expect(heading(calendar)).toBe("May 2026");
+      expect(calendar.focusedDate).toBe("2026-05-02");
+      const mayTabbable = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(mayTabbable.map((button) => button.dataset.date)).toEqual(["2026-05-02"]);
+    });
+
+    it("keeps focus on the month navigation buttons when activated and does not pick a day", async () => {
+      const calendar = await renderCalendar((element) => {
+        element.value = "2026-03-15";
+      });
+      const change = vi.fn();
+      calendar.addEventListener("change", change);
+
+      const nextButton =
+        calendar.shadowRoot?.querySelector<HTMLButtonElement>('[part="next-month"]');
+      expect(nextButton).not.toBeNull();
+      nextButton?.focus();
+
+      await userEvent.keyboard("{Enter}");
+      await nextFrame();
+      expect(heading(calendar)).toBe("April 2026");
+      expect(calendar.shadowRoot?.activeElement).toBe(nextButton);
+
+      await userEvent.keyboard("{Enter}");
+      await nextFrame();
+      expect(heading(calendar)).toBe("May 2026");
+      expect(calendar.shadowRoot?.activeElement).toBe(nextButton);
+      expect(calendar.value).toBe("2026-03-15");
+      expect(change).not.toHaveBeenCalled();
+
+      const prevButton =
+        calendar.shadowRoot?.querySelector<HTMLButtonElement>('[part="previous-month"]');
+      expect(prevButton).not.toBeNull();
+      prevButton?.focus();
+
+      await userEvent.keyboard("{Enter}");
+      await nextFrame();
+      expect(heading(calendar)).toBe("April 2026");
+      expect(calendar.shadowRoot?.activeElement).toBe(prevButton);
+      expect(calendar.value).toBe("2026-03-15");
+      expect(change).not.toHaveBeenCalled();
+
+      // PageUp, PageDown and arrow keys still move DOM focus between days.
+      requireDayButton(calendar, "2026-04-01").focus();
+      press(calendar, "PageDown");
+      await nextFrame();
+      expect(calendar.shadowRoot?.activeElement?.getAttribute("data-date")).toBe("2026-05-01");
+
+      press(calendar, "PageUp");
+      await nextFrame();
+      expect(calendar.shadowRoot?.activeElement?.getAttribute("data-date")).toBe("2026-04-01");
+
+      press(calendar, "ArrowRight");
+      await nextFrame();
+      expect(calendar.shadowRoot?.activeElement?.getAttribute("data-date")).toBe("2026-04-02");
+    });
+
+    it("redraws the grid and moves the Tab stop when disabledDates, min or max change after mount", async () => {
+      const calendar = await renderCalendar((element) => {
+        element.value = "2026-03-15";
+      });
+
+      calendar.disabledDates = (iso) => iso === "2026-03-15" || iso === "2026-03-16";
+      await nextFrame();
+
+      expect(requireDayButton(calendar, "2026-03-15").disabled).toBe(true);
+      expect(requireDayButton(calendar, "2026-03-16").disabled).toBe(true);
+      const tabbableAfterDisabledDates = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbableAfterDisabledDates).toHaveLength(1);
+      expect(tabbableAfterDisabledDates[0]?.disabled).toBe(false);
+
+      calendar.min = "2026-03-20";
+      await nextFrame();
+      expect(requireDayButton(calendar, "2026-03-19").disabled).toBe(true);
+      const tabbableAfterMin = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbableAfterMin).toHaveLength(1);
+      expect(tabbableAfterMin[0]?.dataset.date).toBe("2026-03-20");
+
+      calendar.min = "";
+      calendar.disabledDates = null;
+      await nextFrame();
+      expect(calendar.focusedDate).toBe("2026-03-20");
+
+      calendar.max = "2026-03-18";
+      await nextFrame();
+      expect(requireDayButton(calendar, "2026-03-19").disabled).toBe(true);
+      const tabbableAfterMax = dayButtons(calendar).filter(
+        (button) => button.tabIndex === 0 && !button.disabled,
+      );
+      expect(tabbableAfterMax).toHaveLength(1);
+      expect(tabbableAfterMax[0]?.disabled).toBe(false);
+      expect((tabbableAfterMax[0]?.dataset.date ?? "") <= "2026-03-18").toBe(true);
+    });
+
+    it("skips disabledDates targets on ArrowRight and PageDown so an enabled day keeps the Tab stop", async () => {
+      const calendar = await renderCalendar((element) => {
+        element.value = "2026-03-01";
+        element.disabledDates = (iso) => iso === "2026-03-02" || iso === "2026-04-01";
+      });
+
+      requireDayButton(calendar, "2026-03-01").focus();
+      press(calendar, "ArrowRight");
+      await nextFrame();
+
+      expect(calendar.focusedDate).toBe("2026-03-03");
+      expect(calendar.shadowRoot?.activeElement?.getAttribute("data-date")).toBe("2026-03-03");
+      expect(
+        dayButtons(calendar)
+          .filter((button) => button.tabIndex === 0 && !button.disabled)
+          .map((button) => button.dataset.date),
+      ).toEqual(["2026-03-03"]);
+
+      requireDayButton(calendar, "2026-03-01").focus();
+      press(calendar, "PageDown");
+      await nextFrame();
+
+      expect(heading(calendar)).toBe("April 2026");
+      expect(calendar.focusedDate).toBe("2026-04-02");
+      expect(calendar.shadowRoot?.activeElement?.getAttribute("data-date")).toBe("2026-04-02");
+      expect(
+        dayButtons(calendar)
+          .filter((button) => button.tabIndex === 0 && !button.disabled)
+          .map((button) => button.dataset.date),
+      ).toEqual(["2026-04-02"]);
     });
   });
 });

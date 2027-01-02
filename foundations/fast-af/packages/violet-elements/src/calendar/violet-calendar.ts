@@ -14,6 +14,7 @@ import {
   buildMonthGrid,
   clampDate,
   compareIsoDates,
+  daysInMonth,
   formatIsoDate,
   getMonthLabel,
   getWeekdayLabels,
@@ -285,13 +286,8 @@ const template = html<VioletCalendar>`
  * @csspart day-button - Interactive day button.
  */
 export class VioletCalendar extends FASTElement {
-  @observable
   declare public monthDate: Date;
-
-  @observable
   declare public focusedDate: string;
-
-  @observable
   declare public weekStartDay: number;
 
   declare public selectionMode: VioletCalendarSelectionMode;
@@ -302,11 +298,15 @@ export class VioletCalendar extends FASTElement {
   declare public min: string;
   declare public max: string;
   declare public disabled: boolean;
-
-  public disabledDates: ((iso: string) => boolean) | null = null;
+  declare public disabledDates: ((iso: string) => boolean) | null;
 
   public constructor() {
     super();
+    const today = new Date();
+    this.monthDate = new Date(today.getFullYear(), today.getMonth(), 1, 12, 0, 0, 0);
+    this.focusedDate = formatIsoDate(
+      new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0),
+    );
     this.locale = "";
     this.selectionMode = "single";
     this.value = "";
@@ -315,12 +315,8 @@ export class VioletCalendar extends FASTElement {
     this.min = "";
     this.max = "";
     this.disabled = false;
+    this.disabledDates = null;
     this.weekStartDay = -1;
-    const today = new Date();
-    this.monthDate = new Date(today.getFullYear(), today.getMonth(), 1, 12, 0, 0, 0);
-    this.focusedDate = formatIsoDate(
-      new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0),
-    );
   }
 
   public connectedCallback(): void {
@@ -381,6 +377,23 @@ export class VioletCalendar extends FASTElement {
     if (this.selectionMode === "range") {
       this.#syncFocusedDate();
     }
+  }
+
+  public selectionModeChanged(): void {
+    this.#syncMonthFromValue();
+    this.#syncFocusedDate();
+  }
+
+  public minChanged(): void {
+    this.#ensureFocusedDateVisible();
+  }
+
+  public maxChanged(): void {
+    this.#ensureFocusedDateVisible();
+  }
+
+  public disabledDatesChanged(): void {
+    this.#ensureFocusedDateVisible();
   }
 
   public localeChanged(): void {
@@ -476,25 +489,32 @@ export class VioletCalendar extends FASTElement {
       parseIsoDate(this.start) ??
       new Date();
     let next: Date | null = null;
+    let stepDays = 0;
 
     switch (logicalArrowKey(event.key, this)) {
       case "ArrowLeft":
         next = addDays(current, -1);
+        stepDays = -1;
         break;
       case "ArrowRight":
         next = addDays(current, 1);
+        stepDays = 1;
         break;
       case "ArrowUp":
         next = addDays(current, -7);
+        stepDays = -7;
         break;
       case "ArrowDown":
         next = addDays(current, 7);
+        stepDays = 7;
         break;
       case "Home":
         next = addDays(current, -((current.getDay() - this.resolvedWeekStartDay + 7) % 7));
+        stepDays = 1;
         break;
       case "End":
         next = addDays(current, 6 - ((current.getDay() - this.resolvedWeekStartDay + 7) % 7));
+        stepDays = -1;
         break;
       case "PageUp":
         next = event.shiftKey ? addYears(current, -1) : addMonths(current, -1);
@@ -513,49 +533,132 @@ export class VioletCalendar extends FASTElement {
 
     event.preventDefault();
     const clamped = clampDate(next ?? current, this.min, this.max);
-    this.focusedDate = formatIsoDate(clamped);
-    this.monthDate = new Date(clamped.getFullYear(), clamped.getMonth(), 1, 12, 0, 0, 0);
+    const targetIso = this.#resolveKeyboardTarget(clamped, stepDays);
+    const targetDate = parseIsoDate(targetIso) ?? clamped;
+    this.focusedDate = targetIso;
+    this.monthDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 12, 0, 0, 0);
     requestAnimationFrame(() => this.#focusActiveDay());
     return false;
   }
 
   #syncMonthFromValue(): void {
-    const selected = parseIsoDate(this.selectionMode === "range" ? this.start : this.value);
+    const selected = parseIsoDate(
+      this.selectionMode === "range" ? this.start || this.end : this.value,
+    );
     if (selected) {
       this.monthDate = new Date(selected.getFullYear(), selected.getMonth(), 1, 12, 0, 0, 0);
     }
   }
 
   #syncFocusedDate(): void {
-    const selected = this.selectionMode === "range" ? this.end || this.start : this.value;
-    if (selected) {
-      this.focusedDate = selected;
+    if (!this.monthDate) {
       return;
     }
-
-    if (!parseIsoDate(this.focusedDate)) {
-      const today = new Date();
-      this.focusedDate = formatIsoDate(
-        new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0),
-      );
-    }
+    const today = new Date();
+    const todayIso = formatIsoDate(
+      new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0),
+    );
+    const candidates =
+      this.selectionMode === "range"
+        ? [this.end, this.start, this.focusedDate, todayIso]
+        : [this.value, this.focusedDate, todayIso];
+    this.focusedDate = this.#resolveFocusedDate(candidates);
   }
 
   #ensureFocusedDateVisible(): void {
-    const current = parseIsoDate(this.focusedDate);
-    if (!current) {
+    if (!this.monthDate) {
       return;
     }
+    const firstOfMonth = formatIsoDate(
+      new Date(this.monthDate.getFullYear(), this.monthDate.getMonth(), 1, 12, 0, 0, 0),
+    );
+    this.focusedDate = this.#resolveFocusedDate([this.focusedDate, firstOfMonth]);
+  }
 
-    if (
-      current.getMonth() !== this.monthDate.getMonth() ||
-      current.getFullYear() !== this.monthDate.getFullYear()
-    ) {
-      this.focusedDate = formatIsoDate(
-        new Date(this.monthDate.getFullYear(), this.monthDate.getMonth(), 1, 12, 0, 0, 0),
-      );
+  #resolveKeyboardTarget(clamped: Date, stepDays: number): string {
+    const clampedIso = formatIsoDate(clamped);
+    if (!this.#isDisabledDate(clampedIso)) {
+      return clampedIso;
     }
-    requestAnimationFrame(() => this.#focusActiveDay());
+
+    if (stepDays !== 0) {
+      let probe = clamped;
+      for (let attempt = 0; attempt < 42; attempt += 1) {
+        const stepped = clampDate(addDays(probe, stepDays), this.min, this.max);
+        const steppedIso = formatIsoDate(stepped);
+        if (steppedIso === formatIsoDate(probe)) {
+          break;
+        }
+        if (!this.#isDisabledDate(steppedIso)) {
+          return steppedIso;
+        }
+        probe = stepped;
+      }
+      return this.#resolveFocusedDate([this.focusedDate]);
+    }
+
+    const targetMonth = new Date(clamped.getFullYear(), clamped.getMonth(), 1, 12, 0, 0, 0);
+    const resolved = this.#resolveFocusedDate([clampedIso], targetMonth);
+    return this.#isDisabledDate(resolved) ? this.#resolveFocusedDate([this.focusedDate]) : resolved;
+  }
+
+  #resolveFocusedDate(candidates: string[], monthDate: Date = this.monthDate): string {
+    for (const candidate of candidates) {
+      if (candidate && this.#isFocusableInMonth(candidate, monthDate)) {
+        return candidate;
+      }
+    }
+
+    const inMonth = this.#findFirstEnabledDateInMonth(monthDate);
+    if (inMonth) {
+      return inMonth;
+    }
+
+    const inGrid = this.#findFirstEnabledDateInGrid(monthDate);
+    if (inGrid) {
+      return inGrid;
+    }
+
+    return formatIsoDate(new Date(monthDate.getFullYear(), monthDate.getMonth(), 1, 12, 0, 0, 0));
+  }
+
+  #isInMonth(iso: string, monthDate: Date): boolean {
+    const parsed = parseIsoDate(iso);
+    return Boolean(
+      parsed &&
+        parsed.getFullYear() === monthDate.getFullYear() &&
+        parsed.getMonth() === monthDate.getMonth(),
+    );
+  }
+
+  #isFocusableInMonth(iso: string, monthDate: Date): boolean {
+    return this.#isInMonth(iso, monthDate) && !this.#isDisabledDate(iso);
+  }
+
+  #findFirstEnabledDateInMonth(monthDate: Date): string | null {
+    const year = monthDate.getFullYear();
+    const month = monthDate.getMonth();
+    const totalDays = daysInMonth(year, month);
+    for (let day = 1; day <= totalDays; day += 1) {
+      const iso = formatIsoDate(new Date(year, month, day, 12, 0, 0, 0));
+      if (!this.#isDisabledDate(iso)) {
+        return iso;
+      }
+    }
+    return null;
+  }
+
+  #findFirstEnabledDateInGrid(monthDate: Date): string | null {
+    const firstOfMonth = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1, 12, 0, 0, 0);
+    const weekdayOffset = (firstOfMonth.getDay() - this.resolvedWeekStartDay + 7) % 7;
+    const gridStart = addDays(firstOfMonth, -weekdayOffset);
+    for (let offset = 0; offset < 42; offset += 1) {
+      const iso = formatIsoDate(addDays(gridStart, offset));
+      if (!this.#isDisabledDate(iso)) {
+        return iso;
+      }
+    }
+    return null;
   }
 
   #focusActiveDay(): void {
@@ -572,6 +675,10 @@ export class VioletCalendar extends FASTElement {
   }
 }
 
+observable(VioletCalendar.prototype, "monthDate");
+observable(VioletCalendar.prototype, "focusedDate");
+observable(VioletCalendar.prototype, "weekStartDay");
+observable(VioletCalendar.prototype, "disabledDates");
 attr({ attribute: "selection-mode" })(VioletCalendar.prototype, "selectionMode");
 attr(VioletCalendar.prototype, "locale");
 attr(VioletCalendar.prototype, "value");

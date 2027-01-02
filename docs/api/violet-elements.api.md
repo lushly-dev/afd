@@ -145,6 +145,10 @@ export class VioletCalendar extends FASTElement {
 	valueChanged(): void;
 	startChanged(): void;
 	endChanged(): void;
+	selectionModeChanged(): void;
+	minChanged(): void;
+	maxChanged(): void;
+	disabledDatesChanged(): void;
 	localeChanged(): void;
 	showPreviousMonth(): void;
 	showNextMonth(): void;
@@ -3210,6 +3214,10 @@ export class VioletCalendar extends FASTElement {
 	valueChanged(): void;
 	startChanged(): void;
 	endChanged(): void;
+	selectionModeChanged(): void;
+	minChanged(): void;
+	maxChanged(): void;
+	disabledDatesChanged(): void;
 	localeChanged(): void;
 	showPreviousMonth(): void;
 	showNextMonth(): void;

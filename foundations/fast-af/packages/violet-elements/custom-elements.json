@@ -1799,6 +1799,42 @@
             },
             {
               "kind": "method",
+              "name": "#findFirstEnabledDateInGrid",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string | null"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "monthDate",
+                  "type": {
+                    "text": "Date"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#findFirstEnabledDateInMonth",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string | null"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "monthDate",
+                  "type": {
+                    "text": "Date"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
               "name": "#focusActiveDay",
               "privacy": "private",
               "return": {
@@ -1821,6 +1857,103 @@
                   "name": "iso",
                   "type": {
                     "text": "string"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#isFocusableInMonth",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "iso",
+                  "type": {
+                    "text": "string"
+                  }
+                },
+                {
+                  "name": "monthDate",
+                  "type": {
+                    "text": "Date"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#isInMonth",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "boolean"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "iso",
+                  "type": {
+                    "text": "string"
+                  }
+                },
+                {
+                  "name": "monthDate",
+                  "type": {
+                    "text": "Date"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#resolveFocusedDate",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "candidates",
+                  "type": {
+                    "text": "string[]"
+                  }
+                },
+                {
+                  "name": "monthDate",
+                  "default": "this.monthDate",
+                  "type": {
+                    "text": "Date"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "method",
+              "name": "#resolveKeyboardTarget",
+              "privacy": "private",
+              "return": {
+                "type": {
+                  "text": "string"
+                }
+              },
+              "parameters": [
+                {
+                  "name": "clamped",
+                  "type": {
+                    "text": "Date"
+                  }
+                },
+                {
+                  "name": "stepDays",
+                  "type": {
+                    "text": "number"
                   }
                 }
               ]
@@ -1864,6 +1997,16 @@
               },
               "privacy": "public",
               "default": "null"
+            },
+            {
+              "kind": "method",
+              "name": "disabledDatesChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -2053,6 +2196,16 @@
               "reflects": true
             },
             {
+              "kind": "method",
+              "name": "maxChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
+            },
+            {
               "kind": "field",
               "name": "min",
               "type": {
@@ -2062,6 +2215,16 @@
               "default": "\"\"",
               "attribute": "min",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "minChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "field",
@@ -2109,6 +2272,16 @@
               "default": "\"single\"",
               "attribute": "selection-mode",
               "reflects": true
+            },
+            {
+              "kind": "method",
+              "name": "selectionModeChanged",
+              "privacy": "public",
+              "return": {
+                "type": {
+                  "text": "void"
+                }
+              }
             },
             {
               "kind": "method",
