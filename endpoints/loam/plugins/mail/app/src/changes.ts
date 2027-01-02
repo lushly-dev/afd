@@ -104,6 +104,7 @@ export interface OperationData {
 		why?: string;
 		proposedAt?: number;
 		expiresAt?: number;
+		approvedAt?: number | null;
 		proposer?: { kind?: string; token?: string | null; name?: string | null } | null;
 	} | null;
 	preview?: ProposalPreview | null;
@@ -319,6 +320,22 @@ export function targetsOf(
 ): MailboxItem[] {
 	if (account === null) return [];
 	return mailboxes.filter((mailbox) => mailbox.account === account && mailbox.role !== 'sent');
+}
+
+/**
+ * Whether a settled proposal ran a change that Undo can revert (not dismissed, expired, still proposed, an unapproved
+ * resume reverted to stopped, an undo, or already undone).
+ */
+function isUndoableApproval(data: OperationData): boolean {
+	return (
+		data.state !== 'dismissed' &&
+		data.state !== 'expired' &&
+		data.state !== 'proposed' &&
+		data.proposal?.approvedAt !== null &&
+		data.command !== 'mail-operation-undo' &&
+		typeof data.undoOf !== 'number' &&
+		typeof data.undoneBy !== 'number'
+	);
 }
 
 /** The state of the person's changes: the last action, what it made wait, and Undo. */
@@ -622,23 +639,19 @@ export class Changes {
 
 	/**
 	 * Records a proposal settled from V6 (`waiting`): drops it from the inline waiting list, remembers it as settled,
-	 * and keeps an approved non-undo operation available for Undo. When the proposal came from the current action's
-	 * own waiting list (`had`), it joins `last`; otherwise approving another agent's proposal starts a new Undo set
-	 * (section 7: "until the next action").
+	 * and keeps an approved non-undo operation available for Undo. Repeated settlement of an already-settled operation
+	 * is a no-op so a later V6 refresh never overwrites an Undo set recorded by an earlier inline refresh. When the
+	 * proposal came from the current action's own waiting list (`had`), it joins `last`; otherwise approving another
+	 * agent's proposal starts a new Undo set (section 7: "until the next action").
 	 */
 	settle(operation: number, data?: OperationData): void {
+		if (this.#settled.has(operation)) return;
 		this.#action++;
 		const had = this.#isWaiting(operation);
 		this.#drop(operation);
 		this.#settled.add(operation);
 		let updatedLast = false;
-		if (
-			data &&
-			data.state !== 'dismissed' &&
-			data.state !== 'expired' &&
-			data.state !== 'proposed' &&
-			typeof data.undoOf !== 'number'
-		) {
+		if (data && isUndoableApproval(data)) {
 			if (had) {
 				if (!this.last.includes(operation)) {
 					this.last.push(operation);
@@ -664,7 +677,7 @@ export class Changes {
 				operation,
 			});
 			if (result.success && result.data) {
-				this.#ended(operation, result.data);
+				this.#ended(operation, { ...result.data, state: 'dismissed' });
 				return;
 			}
 			const said = explain(result, 'dismiss');
@@ -796,12 +809,7 @@ export class Changes {
 			this.#settled.add(operation);
 			const data = result.data;
 			// The approved change can be undone; an approved undo is not undone in turn.
-			if (
-				typeof data.undoOf !== 'number' &&
-				data.state !== 'proposed' &&
-				!this.last.includes(operation)
-			)
-				this.last.push(operation);
+			if (isUndoableApproval(data) && !this.last.includes(operation)) this.last.push(operation);
 			this.outcomes.push({
 				operation,
 				text: `Approved: ${outcomeOf(data)}`,
@@ -863,16 +871,24 @@ export class Changes {
 		if (!this.#isWaiting(operation)) return;
 		this.#drop(operation);
 		this.#settled.add(operation);
+		// The approved change can be undone; dismissed, expired, unapproved, undo and already-undone operations add nothing.
+		if (isUndoableApproval(data) && !this.last.includes(operation)) this.last.push(operation);
+		const unapprovedStop = data.state === 'stopped' && data.proposal?.approvedAt === null;
 		const text =
 			data.state === 'dismissed'
 				? 'Dismissed: nothing was changed'
 				: data.state === 'expired'
 					? 'It waited too long and expired: nothing was changed'
-					: `Approved: ${outcomeOf(data)}`;
+					: unapprovedStop
+						? 'Not approved: still stopped part-way'
+						: `Approved: ${outcomeOf(data)}`;
 		this.outcomes.push({
 			operation,
 			text,
-			tone: data.state === 'dismissed' || data.state === 'expired' ? 'info' : 'success',
+			tone:
+				data.state === 'dismissed' || data.state === 'expired' || unapprovedStop
+					? 'info'
+					: 'success',
 		});
 		this.#changed();
 	}
